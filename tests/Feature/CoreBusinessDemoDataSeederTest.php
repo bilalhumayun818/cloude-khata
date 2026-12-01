@@ -103,6 +103,17 @@ class CoreBusinessDemoDataSeederTest extends TestCase
         $this->assertSame(20, DB::table('products')->count());
         $this->assertSame(10, DB::table('transactions')->where('type', 'sell_transfer')->count());
         $this->assertSame(10, DB::table('transactions')->where('type', 'purchase_transfer')->count());
+        $this->assertSame(20, DB::table('transactions')->where('type', 'sales_order')->count());
+        $this->assertSame(20, DB::table('transactions')->where('type', 'purchase_order')->count());
+        $this->assertSame(20, DB::table('transactions')->where('type', 'purchase_requisition')->count());
+        $this->assertSame(200, DB::table('variation_group_prices')->count());
+        $this->assertSame(20, DB::table('discounts')->count());
+        $this->assertSame(0, DB::table('discounts')->where('is_active', 1)->count());
+        $this->assertSame(0, DB::table('notification_templates')->where('auto_send', 1)->count());
+        $this->assertSame(0, DB::table('notification_templates')->where('auto_send_sms', 1)->count());
+        $this->assertSame(0, DB::table('notification_templates')->where('auto_send_wa_notif', 1)->count());
+        $this->assertSame(0, DB::table('bookings')->where('booking_status', 'booked')->count());
+        $this->assertSame(2, DB::table('users')->count());
 
         DB::disconnect('sqlite');
     }
@@ -158,6 +169,16 @@ class CoreBusinessDemoDataSeederTest extends TestCase
             'tax_rates',
             'customer_groups',
             'expense_categories',
+            'warranties',
+            'selling_price_groups',
+            'variation_group_prices',
+            'types_of_services',
+            'res_tables',
+            'bookings',
+            'notification_templates',
+            'discounts',
+            'discount_variations',
+            'product_racks',
             'contacts',
             'accounts',
             'products',
@@ -244,6 +265,105 @@ class CoreBusinessDemoDataSeederTest extends TestCase
             $table->string('name');
             $table->string('code')->nullable();
             $table->integer('parent_id')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('warranties', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->string('name');
+            $table->integer('business_id');
+            $table->text('description')->nullable();
+            $table->integer('duration');
+            $table->string('duration_type');
+            $table->timestamps();
+        });
+        Schema::create('selling_price_groups', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->string('name');
+            $table->text('description')->nullable();
+            $table->integer('business_id');
+            $table->timestamps();
+        });
+        Schema::create('variation_group_prices', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->integer('variation_id');
+            $table->integer('price_group_id');
+            $table->decimal('price_inc_tax');
+            $table->timestamps();
+        });
+        Schema::create('types_of_services', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->string('name');
+            $table->text('description')->nullable();
+            $table->integer('business_id');
+            $table->text('location_price_group')->nullable();
+            $table->decimal('packing_charge')->nullable();
+            $table->string('packing_charge_type')->nullable();
+            $table->boolean('enable_custom_fields')->default(false);
+            $table->timestamps();
+        });
+        Schema::create('res_tables', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->integer('business_id');
+            $table->integer('location_id');
+            $table->string('name');
+            $table->text('description')->nullable();
+            $table->integer('created_by');
+            $table->timestamps();
+        });
+        Schema::create('bookings', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->integer('contact_id');
+            $table->integer('waiter_id')->nullable();
+            $table->integer('table_id')->nullable();
+            $table->integer('correspondent_id')->nullable();
+            $table->integer('business_id');
+            $table->integer('location_id');
+            $table->dateTime('booking_start');
+            $table->dateTime('booking_end');
+            $table->integer('created_by');
+            $table->string('booking_status');
+            $table->text('booking_note')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('notification_templates', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->integer('business_id');
+            $table->string('template_for');
+            $table->text('email_body')->nullable();
+            $table->text('sms_body')->nullable();
+            $table->string('subject')->nullable();
+            $table->boolean('auto_send')->default(false);
+            $table->boolean('auto_send_sms')->default(false);
+            $table->boolean('auto_send_wa_notif')->default(false);
+            $table->timestamps();
+        });
+        Schema::create('discounts', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->string('name');
+            $table->integer('business_id');
+            $table->integer('brand_id')->nullable();
+            $table->integer('category_id')->nullable();
+            $table->integer('location_id')->nullable();
+            $table->integer('priority')->nullable();
+            $table->string('discount_type')->nullable();
+            $table->decimal('discount_amount')->default(0);
+            $table->dateTime('starts_at')->nullable();
+            $table->dateTime('ends_at')->nullable();
+            $table->boolean('is_active')->default(true);
+            $table->boolean('applicable_in_spg')->nullable();
+            $table->boolean('applicable_in_cg')->nullable();
+            $table->timestamps();
+        });
+        Schema::create('discount_variations', function (Blueprint $table): void {
+            $table->integer('discount_id');
+            $table->integer('variation_id');
+        });
+        Schema::create('product_racks', function (Blueprint $table): void {
+            $table->increments('id');
+            $table->integer('business_id');
+            $table->integer('location_id');
+            $table->integer('product_id');
+            $table->string('rack')->nullable();
             $table->timestamps();
         });
         Schema::create('contacts', function (Blueprint $table): void {
@@ -363,6 +483,8 @@ class CoreBusinessDemoDataSeederTest extends TestCase
             $table->integer('transfer_parent_id')->nullable();
             $table->string('adjustment_type')->nullable();
             $table->decimal('total_amount_recovered')->nullable();
+            $table->boolean('is_quotation')->default(false);
+            $table->string('sub_status')->nullable();
             $table->timestamps();
         });
         Schema::create('purchase_lines', function (Blueprint $table): void {

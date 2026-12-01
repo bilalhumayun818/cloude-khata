@@ -60,6 +60,22 @@ class CoreBusinessDemoDataSeeder extends Seeder
                 $taxRates,
                 $now
             );
+            $supportingData = $this->seedSupportingBusinessData(
+                $businessId,
+                $creatorId,
+                $location->id,
+                $contacts,
+                $products,
+                $now
+            );
+            $workflowData = $this->seedUnprocessedWorkflows(
+                $businessId,
+                $creatorId,
+                $location->id,
+                $contacts,
+                $products,
+                $now
+            );
 
             $purchaseCount = $this->seedPurchases(
                 $businessId,
@@ -111,7 +127,7 @@ class CoreBusinessDemoDataSeeder extends Seeder
                 $now
             );
 
-            return [
+            return array_merge([
                 'units' => count($units),
                 'brands' => count($brands),
                 'categories' => count($categories),
@@ -127,7 +143,7 @@ class CoreBusinessDemoDataSeeder extends Seeder
                 'stock_adjustments' => $stockAdjustmentCount,
                 'stock_transfers' => $stockTransferCount,
                 'expenses' => $expenseCount,
-            ];
+            ], $supportingData, $workflowData);
         });
     }
 
@@ -471,6 +487,336 @@ class CoreBusinessDemoDataSeeder extends Seeder
         }
 
         return $records;
+    }
+
+    private function seedSupportingBusinessData($businessId, $creatorId, $locationId, array $contacts, array $products, $now)
+    {
+        $warranties = $this->seedWarranties($businessId, $now);
+        $priceGroups = $this->seedSellingPriceGroups($businessId, $products, $now);
+        $serviceTypes = $this->seedTypesOfService($businessId, $now);
+        $tables = $this->seedRestaurantTables($businessId, $creatorId, $locationId, $now);
+
+        return [
+            'warranties' => $warranties,
+            'selling_price_groups' => count($priceGroups['groups']),
+            'selling_price_group_prices' => $priceGroups['prices'],
+            'types_of_service' => $serviceTypes,
+            'restaurant_tables' => count($tables),
+            'bookings' => $this->seedBookings($businessId, $creatorId, $locationId, $contacts['customers'], $tables),
+            'notification_templates' => $this->seedNotificationTemplates($businessId, $now),
+            'inactive_discounts' => $this->seedInactiveDiscounts($businessId, $locationId, $products, $now),
+            'product_racks' => $this->seedProductRacks($businessId, $locationId, $products, $now),
+        ];
+    }
+
+    private function seedWarranties($businessId, $now)
+    {
+        $durations = [
+            [7, 'days'],
+            [14, 'days'],
+            [30, 'days'],
+            [60, 'days'],
+            [90, 'days'],
+            [6, 'months'],
+            [12, 'months'],
+            [24, 'months'],
+            [3, 'years'],
+            [5, 'years'],
+        ];
+
+        foreach ($durations as $offset => $duration) {
+            $index = $offset + 1;
+            $this->ensureRecord('warranties', [
+                'business_id' => $businessId,
+                'name' => sprintf('Demo Warranty %02d', $index),
+            ], [
+                'description' => 'Sample warranty option created by the core demo seeder.',
+                'duration' => $duration[0],
+                'duration_type' => $duration[1],
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        return count($durations);
+    }
+
+    private function seedSellingPriceGroups($businessId, array $products, $now)
+    {
+        $groups = [];
+        $priceCount = 0;
+
+        for ($index = 1; $index <= self::RECORDS_PER_AREA; $index++) {
+            $group = $this->ensureRecord('selling_price_groups', [
+                'business_id' => $businessId,
+                'name' => sprintf('Demo Price Group %02d', $index),
+            ], [
+                'description' => 'Sample price list created by the core demo seeder.',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            $groups[] = $group;
+
+            foreach ($products as $item) {
+                $this->ensureRecord('variation_group_prices', [
+                    'variation_id' => $item->variation->id,
+                    'price_group_id' => $group->id,
+                ], [
+                    'price_inc_tax' => $item->variation->sell_price_inc_tax + $index,
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+                $priceCount++;
+            }
+        }
+
+        return ['groups' => $groups, 'prices' => $priceCount];
+    }
+
+    private function seedTypesOfService($businessId, $now)
+    {
+        $names = [
+            'Demo Pickup',
+            'Demo Delivery',
+            'Demo Dine In',
+            'Demo Takeaway',
+            'Demo Curbside',
+            'Demo Catering',
+            'Demo Express',
+            'Demo Standard',
+            'Demo Priority',
+            'Demo Collection',
+        ];
+
+        foreach ($names as $name) {
+            $this->ensureRecord('types_of_services', [
+                'business_id' => $businessId,
+                'name' => $name,
+            ], [
+                'description' => 'Sample service option created by the core demo seeder.',
+                'location_price_group' => json_encode([]),
+                'packing_charge' => 0,
+                'packing_charge_type' => 'fixed',
+                'enable_custom_fields' => 0,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        return count($names);
+    }
+
+    private function seedRestaurantTables($businessId, $creatorId, $locationId, $now)
+    {
+        $tables = [];
+        for ($index = 1; $index <= self::RECORDS_PER_AREA; $index++) {
+            $tables[] = $this->ensureRecord('res_tables', [
+                'business_id' => $businessId,
+                'location_id' => $locationId,
+                'name' => sprintf('Demo Table %02d', $index),
+            ], [
+                'description' => 'Sample restaurant table created by the core demo seeder.',
+                'created_by' => $creatorId,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        return $tables;
+    }
+
+    private function seedBookings($businessId, $creatorId, $locationId, array $customers, array $tables)
+    {
+        for ($offset = 0; $offset < self::RECORDS_PER_AREA; $offset++) {
+            $index = $offset + 1;
+            $start = now()->subDays($index);
+            $this->ensureRecord('bookings', [
+                'business_id' => $businessId,
+                'booking_note' => sprintf('CORE_DEMO_SEED_BOOKING_%02d', $index),
+            ], [
+                'contact_id' => $customers[$offset]->id,
+                'waiter_id' => null,
+                'table_id' => $tables[$offset]->id,
+                'correspondent_id' => null,
+                'location_id' => $locationId,
+                'booking_start' => $start->toDateTimeString(),
+                'booking_end' => $start->copy()->addHour()->toDateTimeString(),
+                'created_by' => $creatorId,
+                'booking_status' => $index % 2 === 0 ? 'cancelled' : 'completed',
+                'created_at' => $start->toDateTimeString(),
+                'updated_at' => $start->toDateTimeString(),
+            ]);
+        }
+
+        return self::RECORDS_PER_AREA;
+    }
+
+    private function seedNotificationTemplates($businessId, $now)
+    {
+        $templates = \App\NotificationTemplate::defaultNotificationTemplates($businessId);
+
+        foreach ($templates as $template) {
+            $values = array_diff_key($template, array_flip(['business_id', 'template_for']));
+            $this->ensureRecord('notification_templates', [
+                'business_id' => $businessId,
+                'template_for' => $template['template_for'],
+            ], array_merge($values, [
+                'auto_send' => 0,
+                'auto_send_sms' => 0,
+                'auto_send_wa_notif' => 0,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]));
+        }
+
+        return count($templates);
+    }
+
+    private function seedInactiveDiscounts($businessId, $locationId, array $products, $now)
+    {
+        $expiredAt = now()->subDay()->toDateTimeString();
+        $startedAt = now()->subYear()->toDateTimeString();
+
+        foreach ($products as $offset => $item) {
+            $index = $offset + 1;
+            $discount = $this->ensureRecord('discounts', [
+                'business_id' => $businessId,
+                'name' => sprintf('Demo Inactive Discount %02d', $index),
+            ], [
+                'brand_id' => $item->product->brand_id,
+                'category_id' => $item->product->category_id,
+                'location_id' => $locationId,
+                'priority' => $index,
+                'discount_type' => 'percentage',
+                'discount_amount' => 5,
+                'starts_at' => $startedAt,
+                'ends_at' => $expiredAt,
+                'is_active' => 0,
+                'applicable_in_spg' => 0,
+                'applicable_in_cg' => 0,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            $this->ensureRelation('discount_variations', [
+                'discount_id' => $discount->id,
+                'variation_id' => $item->variation->id,
+            ]);
+        }
+
+        return count($products);
+    }
+
+    private function seedProductRacks($businessId, $locationId, array $products, $now)
+    {
+        foreach ($products as $offset => $item) {
+            $index = $offset + 1;
+            $this->ensureRecord('product_racks', [
+                'business_id' => $businessId,
+                'location_id' => $locationId,
+                'product_id' => $item->product->id,
+            ], [
+                'rack' => sprintf('Demo Rack %02d', $index),
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        return count($products);
+    }
+
+    private function seedUnprocessedWorkflows($businessId, $creatorId, $locationId, array $contacts, array $products, $now)
+    {
+        $workflows = [
+            'sales_orders' => ['sales_order', 'ordered', 'sell', 'customers', false],
+            'quotations' => ['sell', 'draft', 'sell', 'customers', true],
+            'draft_sales' => ['sell', 'draft', 'sell', 'customers', false],
+            'purchase_orders' => ['purchase_order', 'ordered', 'purchase', 'suppliers', false],
+            'purchase_requisitions' => ['purchase_requisition', 'ordered', 'requisition', null, false],
+        ];
+        $counts = [];
+
+        foreach ($workflows as $area => $definition) {
+            [$type, $status, $lineType, $contactType, $isQuotation] = $definition;
+
+            for ($offset = 0; $offset < self::RECORDS_PER_AREA; $offset++) {
+                $index = $offset + 1;
+                $item = $products[$offset];
+                $contactId = $contactType === null ? null : $contacts[$contactType][$offset]->id;
+                $reference = sprintf('CKDEMO-%s-%03d', strtoupper($area), $index);
+                $date = now()->subDays(20 + $index)->toDateTimeString();
+                $linePrice = $lineType === 'sell'
+                    ? $item->variation->sell_price_inc_tax
+                    : ($lineType === 'purchase' ? $item->variation->dpp_inc_tax : 0);
+
+                $transaction = $this->ensureRecord('transactions', [
+                    'business_id' => $businessId,
+                    'type' => $type,
+                    'ref_no' => $reference,
+                ], [
+                    'status' => $status,
+                    'payment_status' => 'due',
+                    'contact_id' => $contactId,
+                    'location_id' => $locationId,
+                    'invoice_no' => $reference,
+                    'transaction_date' => $date,
+                    'total_before_tax' => $linePrice,
+                    'tax_amount' => 0,
+                    'discount_amount' => 0,
+                    'shipping_charges' => 0,
+                    'final_total' => $linePrice,
+                    'created_by' => $creatorId,
+                    'is_quotation' => $isQuotation ? 1 : 0,
+                    'sub_status' => $isQuotation ? 'quotation' : null,
+                    'additional_notes' => 'CORE_DEMO_SEED',
+                    'created_at' => $date,
+                    'updated_at' => $date,
+                ]);
+
+                if ($lineType === 'sell') {
+                    $this->ensureRecord('transaction_sell_lines', [
+                        'transaction_id' => $transaction->id,
+                        'variation_id' => $item->variation->id,
+                    ], [
+                        'product_id' => $item->product->id,
+                        'quantity' => 1,
+                        'unit_price_before_discount' => $linePrice,
+                        'unit_price' => $linePrice,
+                        'line_discount_amount' => 0,
+                        'unit_price_inc_tax' => $linePrice,
+                        'item_tax' => 0,
+                        'tax_id' => null,
+                        'sell_line_note' => 'CORE_DEMO_SEED',
+                        'created_at' => $date,
+                        'updated_at' => $date,
+                    ]);
+                } else {
+                    $purchasePrice = $lineType === 'purchase' ? $item->purchase_price : 0;
+                    $this->ensureRecord('purchase_lines', [
+                        'transaction_id' => $transaction->id,
+                        'variation_id' => $item->variation->id,
+                    ], [
+                        'product_id' => $item->product->id,
+                        'quantity' => 1,
+                        'pp_without_discount' => $purchasePrice,
+                        'discount_percent' => 0,
+                        'purchase_price' => $purchasePrice,
+                        'purchase_price_inc_tax' => $linePrice,
+                        'item_tax' => 0,
+                        'tax_id' => null,
+                        'quantity_sold' => 0,
+                        'quantity_adjusted' => 0,
+                        'quantity_returned' => 0,
+                        'mfg_quantity_used' => 0,
+                        'created_at' => $date,
+                        'updated_at' => $date,
+                    ]);
+                }
+            }
+
+            $counts[$area] = self::RECORDS_PER_AREA;
+        }
+
+        return $counts;
     }
 
     private function seedPurchases($businessId, $creatorId, $locationId, array $suppliers, array $products, array $accounts, $now)
@@ -960,6 +1306,18 @@ class CoreBusinessDemoDataSeeder extends Seeder
                 'created_at' => $now,
                 'updated_at' => $now,
             ]));
+        }
+    }
+
+    private function ensureRelation($table, array $identity)
+    {
+        $query = DB::table($table);
+        foreach ($identity as $column => $value) {
+            $query->where($column, $value);
+        }
+
+        if (! $query->exists()) {
+            DB::table($table)->insert($identity);
         }
     }
 
