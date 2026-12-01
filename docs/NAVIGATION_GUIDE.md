@@ -2,6 +2,25 @@
 
 This guide describes the main application navigation from the code in `resources/views/layouts/partials/header.blade.php` and `app/Http/Middleware/AdminSidebarMenu.php`.
 
+## What this system is for
+
+Cloud Khata is a browser-based business operations system built around point of sale, inventory, purchasing, customer/supplier records, expenses, payment accounts, and reports. It is intended for a business that needs to keep product stock and money-related transactions connected to its sales and purchases. Restaurant, repair, staff, and other add-on workflows can appear when their modules and business settings are enabled.
+
+The business and current location matter: products, stock, sales, purchases, cash registers, and reports are generally scoped to the selected business and one or more business locations. Which actions a staff member can see and perform depends on their role permissions.
+
+## End-to-end business workflow
+
+1. **Set up the business** in **Settings > Business Settings**. Set the business identity, currency, tax and date preferences, and turn on only the features the business uses.
+2. **Set up locations and staff access.** Add each branch under **Business Locations**, then use **User Management > Roles** to give staff only the permissions needed for their work. Add the staff accounts under **Users**.
+3. **Create the catalog and opening inventory.** Add units, categories, brands, products and variations under **Products**. Configure taxes, selling prices, barcodes, and warranties as needed. Record starting quantities using **Import Opening Stock** or the product's opening-stock workflow.
+4. **Add contacts.** Create suppliers for purchasing and customers for sales. Customer groups can be used to organize customers and support group-based pricing.
+5. **Record inventory coming in.** Use **Purchases > Add Purchase** when buying stock from a supplier. Use purchase requisitions/orders first if those workflows are enabled. Purchases increase stock when processed according to their status. Use transfers to move stock between locations and adjustments to correct counted, damaged, lost, or expired quantities.
+6. **Sell products.** Use **POS Sale** for cashier checkout, or **Sales > Add Sale** for a non-POS invoice. Save a draft when the sale is not ready to complete; use a quotation for a proposed sale. Sales reduce stock for the relevant location when processed. Collect payments against the sale and print or share the invoice/receipt where configured.
+7. **Handle after-sale and operating transactions.** Use **Sell Return** for customer returns, **Purchase Return** for supplier returns, **Expenses** for operating costs, and **Payment Accounts** for cash/bank accounts, deposits, transfers, and account balance tracking.
+8. **Review the business.** Use the dashboard for summaries and **Reports** for profit/loss, stock, tax, customer/supplier, payment, expense, register, and product-performance views. Filter by date and location where available; reports reflect the data entered into the system.
+
+The menu is not a checklist of enabled capabilities: a menu item can be hidden when the user lacks permission, the business feature is disabled, or an optional module is unavailable.
+
 ## First: why buttons can be different for each user
 
 The application does **not** show every button to every user. A menu item appears only when all required conditions are true:
@@ -10,7 +29,7 @@ The application does **not** show every button to every user. A menu item appear
 2. The related business feature is enabled in **Settings > Business Settings**. For example: POS, purchases, expenses, accounts, stock transfers, tables, or bookings.
 3. For add-on modules, the module is installed and active.
 
-Manufacturing is intentionally disabled in this installation. It has no routes, sidebar entry, or Manage Modules entry.
+Manufacturing is disabled in this installation, so its provider does not register its routes or add its module-specific sidebar entry. The separate **Modules** management page is controlled by the `manage_modules` permission.
 
 ## Top bar
 
@@ -36,9 +55,31 @@ From left to right, the main top bar contains the following controls.
 - **Profile**: view or update the current user’s profile and password.
 - **Sign Out**: clears the current session and returns to the login screen.
 
+## POS screen toolbar
+
+The POS screen uses a separate header instead of the normal top bar. Depending on permissions, device size, POS settings, and enabled modules, its toolbar can include:
+
+- **Location**: choose the branch for this sale when more than one location is available.
+- **Keyboard shortcuts**: show the POS shortcut help.
+- **View products**: open product suggestions on mobile when product suggestions are not hidden in POS settings.
+- **Menu toggle**: show or hide the extra toolbar controls on small screens.
+- **Go back**: return to the POS list, or to a module-provided return page.
+- **Recent transactions**: open recent sales when this feature is not hidden in POS settings.
+- **Service staff availability**: view staff availability when inline staff is enabled.
+- **Close register**: close the current cash register; requires `close_cash_register`.
+- **Service staff replacement**: enter an invoice number to reassign service staff; requires tables, service staff, or inline staff support.
+- **Register details**: view the current register's details; requires `view_cash_register`.
+- **Calculator**: open the calculator.
+- **Sell return**: enter an invoice number to start a customer return.
+- **Full Screen**: toggle full-screen display.
+- **Suspended sales**: reopen sales that were paused for later.
+- **Repair controls**: added when the Repair module is available and the sale is not itself a repair.
+- **POS Sale**: switch back to a normal POS sale for a module-specific transaction; shown only in that transaction context and with `sell.create`.
+- **Add Expense**: open the expense form; requires `expense.add`.
+
 ## Sidebar: normal working order
 
-The business name at the top returns to **Home**. The green dot means the page is online. The remaining sidebar entries are described below in the order the application creates them.
+The business name at the top returns to **Home**. The adjacent green dot is a visual indicator, not a live connectivity check. The remaining sidebar entries are described below in the order the application creates them.
 
 ### 1. Home
 
@@ -162,12 +203,10 @@ Visible when the user has at least one report permission. Each report is also pe
 - **Activity Log**: actions taken in the system; business Admin only.
 
 ### 12. Backup
+Visible to users with the `backup` permission. Use it to create or download backups. Treat backup files as sensitive because they can contain business data.
 
-Visible only to the Superadmin usernames configured through `ADMINISTRATOR_USERNAMES` in `.env`. Use it to create/download backups. Treat backup files as sensitive because they can contain business data.
-
-### 13. Modules
-
-Visible only to Superadmin usernames. This page manages installed modules. Manufacturing is specifically hidden and blocked in this project.
+### 13. Modules and Superadmin
+**Modules** is visible to users with the `manage_modules` permission and manages installed modules. The separately injected **Superadmin** menu requires the `superadmin` permission; an optional **Subscription** entry is added under Settings for users with the relevant subscription and business-settings permissions. Manufacturing is disabled in this installation, so its provider does not register its routes or add its menu.
 
 ### 14. Restaurant/service menus
 
@@ -185,7 +224,6 @@ These only appear when their matching business features are enabled.
 Visible with `send_notifications` permission. Create reusable messages used for invoices, receipts, and other customer/staff notifications.
 
 ### 16. Settings
-
 Visible when the user has one or more settings permissions.
 
 - **Business Settings**: business profile, currency, date/time, enabled features, POS settings, tax labels, and operational preferences.
@@ -195,6 +233,29 @@ Visible when the user has one or more settings permissions.
 - **Receipt Printers**: configure compatible receipt printers.
 - **Tax Rates**: create and manage tax percentages.
 - **Tables, Modifiers, Types of Service**: restaurant-specific settings, when their features are enabled.
+- **Subscription**: appears only when the Superadmin module and the required permissions are available.
+
+Active add-on modules can contribute extra menus and header controls. For example, the Essentials module can add header shortcuts, and the Repair module can add repair actions. Therefore, the items above describe the core menu; a particular installation may show additional module-specific entries.
+
+## Optional demo data (manual)
+
+To populate an existing business with clearly labeled sample records, run this command manually from the project directory:
+
+```bash
+php artisan demo:seed-core <business_id>
+```
+
+To seed every existing business instead, run:
+
+```bash
+php artisan demo:seed-core --all
+```
+
+Each business must have an existing owner user and at least one active location. The all-business run is one transaction: if any business is missing a prerequisite or seeding fails, the whole batch is rolled back. The command does not create businesses, users, locations, permissions, or module settings. It refuses to run in `production` or `live` unless `--force` is explicitly supplied; use that override only when demo data in that environment is intentional.
+
+The repeatable seed creates 10 records per area **for each selected business**: units, brands, categories, tax rates, customer groups, suppliers, customers, expense categories, payment accounts, products, purchases, sales, stock adjustments, and expenses. It also creates 10 stock transfers per business when that business has at least two active locations; otherwise transfers are skipped. Transactions and stock are linked so the sample data appears in the relevant lists and reports. Re-running the command reuses its `CKDEMO` records rather than adding another batch.
+
+This is not a full settings or add-on-module fixture: it leaves business settings, roles, invoice schemes, printer configuration, payment-account/location assignments, and add-on data unchanged. Some dropdowns are sourced from those settings or built-in options, so they are intentionally not modified. The command is opt-in and is not part of the normal `db:seed` flow.
 
 ## Safe daily workflow
 

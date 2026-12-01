@@ -1,0 +1,981 @@
+<?php
+
+namespace Database\Seeders;
+
+use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use InvalidArgumentException;
+use RuntimeException;
+
+class CoreBusinessDemoDataSeeder extends Seeder
+{
+    private const RECORDS_PER_AREA = 10;
+
+    private $columns = [];
+
+    public function run($businessId = null)
+    {
+        if (empty($businessId) || ! is_numeric($businessId) || (int) $businessId < 1) {
+            throw new InvalidArgumentException('A valid existing business ID is required. Run demo:seed-core <business_id>.');
+        }
+
+        return DB::transaction(function () use ($businessId) {
+            $business = DB::table('business')->where('id', (int) $businessId)->first();
+            if (empty($business)) {
+                throw new InvalidArgumentException('Business '.$businessId.' does not exist.');
+            }
+
+            $creatorId = $business->owner_id;
+            if (empty($creatorId) || ! DB::table('users')->where('id', $creatorId)->exists()) {
+                throw new RuntimeException('The selected business has no existing owner user to attribute demo records to.');
+            }
+
+            $location = DB::table('business_locations')
+                ->where('business_id', $businessId)
+                ->where('is_active', 1)
+                ->orderBy('id')
+                ->first();
+
+            if (empty($location)) {
+                throw new RuntimeException('The selected business needs at least one active location before demo data can be seeded.');
+            }
+
+            $now = now()->toDateTimeString();
+            $units = $this->seedUnits($businessId, $creatorId, $now);
+            $brands = $this->seedBrands($businessId, $creatorId, $now);
+            $categories = $this->seedCategories($businessId, $creatorId, $now);
+            $taxRates = $this->seedTaxRates($businessId, $creatorId, $now);
+            $customerGroups = $this->seedCustomerGroups($businessId, $creatorId, $now);
+            $expenseCategories = $this->seedExpenseCategories($businessId, $now);
+            $contacts = $this->seedContacts($businessId, $creatorId, $customerGroups, $now);
+            $accounts = $this->seedAccounts($businessId, $creatorId, $now);
+            $products = $this->seedProducts(
+                $businessId,
+                $creatorId,
+                $location->id,
+                $units,
+                $brands,
+                $categories,
+                $taxRates,
+                $now
+            );
+
+            $purchaseCount = $this->seedPurchases(
+                $businessId,
+                $creatorId,
+                $location->id,
+                $contacts['suppliers'],
+                $products,
+                $accounts,
+                $now
+            );
+            $stockAdjustmentCount = $this->seedStockAdjustments(
+                $businessId,
+                $creatorId,
+                $location->id,
+                $products,
+                $now
+            );
+            $activeLocations = DB::table('business_locations')
+                ->where('business_id', $businessId)
+                ->where('is_active', 1)
+                ->orderBy('id')
+                ->limit(2)
+                ->get();
+            $stockTransferCount = $activeLocations->count() === 2
+                ? $this->seedStockTransfers(
+                    $businessId,
+                    $creatorId,
+                    $activeLocations[0]->id,
+                    $activeLocations[1]->id,
+                    $products,
+                    $now
+                )
+                : 0;
+            $saleCount = $this->seedSales(
+                $businessId,
+                $creatorId,
+                $location->id,
+                $contacts['customers'],
+                $products,
+                $accounts,
+                $now
+            );
+            $expenseCount = $this->seedExpenses(
+                $businessId,
+                $creatorId,
+                $location->id,
+                $expenseCategories,
+                $accounts,
+                $now
+            );
+
+            return [
+                'units' => count($units),
+                'brands' => count($brands),
+                'categories' => count($categories),
+                'tax_rates' => count($taxRates),
+                'customer_groups' => count($customerGroups),
+                'suppliers' => count($contacts['suppliers']),
+                'customers' => count($contacts['customers']),
+                'expense_categories' => count($expenseCategories),
+                'accounts' => count($accounts),
+                'products' => count($products),
+                'purchases' => $purchaseCount,
+                'sales' => $saleCount,
+                'stock_adjustments' => $stockAdjustmentCount,
+                'stock_transfers' => $stockTransferCount,
+                'expenses' => $expenseCount,
+            ];
+        });
+    }
+
+    public function runForAll()
+    {
+        $businessIds = DB::table('business')->orderBy('id')->pluck('id');
+        if ($businessIds->isEmpty()) {
+            throw new RuntimeException('No existing businesses were found to seed.');
+        }
+
+        return DB::transaction(function () use ($businessIds) {
+            $summaries = [];
+            foreach ($businessIds as $businessId) {
+                $summaries[$businessId] = $this->run($businessId);
+            }
+
+            return $summaries;
+        });
+    }
+
+    private function seedUnits($businessId, $creatorId, $now)
+    {
+        $definitions = [
+            ['Piece', 'pc', false],
+            ['Box', 'box', false],
+            ['Kilogram', 'kg', true],
+            ['Gram', 'g', true],
+            ['Litre', 'L', true],
+            ['Millilitre', 'mL', true],
+            ['Pack', 'pk', false],
+            ['Dozen', 'dz', false],
+            ['Metre', 'm', true],
+            ['Pair', 'pr', false],
+        ];
+        $records = [];
+
+        foreach ($definitions as $index => $definition) {
+            $records[] = $this->ensureRecord('units', [
+                'business_id' => $businessId,
+                'actual_name' => 'Demo '.$definition[0],
+            ], [
+                'short_name' => 'd'.$definition[1],
+                'allow_decimal' => $definition[2],
+                'created_by' => $creatorId,
+                'base_unit_id' => null,
+                'base_unit_multiplier' => null,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        return $records;
+    }
+
+    private function seedBrands($businessId, $creatorId, $now)
+    {
+        $records = [];
+        for ($index = 1; $index <= self::RECORDS_PER_AREA; $index++) {
+            $records[] = $this->ensureRecord('brands', [
+                'business_id' => $businessId,
+                'name' => sprintf('Demo Brand %02d', $index),
+            ], [
+                'description' => 'Sample brand created by the core demo seeder.',
+                'created_by' => $creatorId,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        return $records;
+    }
+
+    private function seedCategories($businessId, $creatorId, $now)
+    {
+        $records = [];
+        for ($index = 1; $index <= self::RECORDS_PER_AREA; $index++) {
+            $records[] = $this->ensureRecord('categories', [
+                'business_id' => $businessId,
+                'name' => sprintf('Demo Category %02d', $index),
+            ], [
+                'short_code' => sprintf('DMC%02d', $index),
+                'parent_id' => 0,
+                'created_by' => $creatorId,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        return $records;
+    }
+
+    private function seedTaxRates($businessId, $creatorId, $now)
+    {
+        $amounts = [0, 3, 5, 7.5, 10, 12, 15, 18, 20, 25];
+        $records = [];
+
+        foreach ($amounts as $index => $amount) {
+            $records[] = $this->ensureRecord('tax_rates', [
+                'business_id' => $businessId,
+                'name' => sprintf('Demo Tax %02d', $index + 1),
+            ], [
+                'amount' => $amount,
+                'is_tax_group' => 0,
+                'created_by' => $creatorId,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        return $records;
+    }
+
+    private function seedCustomerGroups($businessId, $creatorId, $now)
+    {
+        $records = [];
+        for ($index = 1; $index <= self::RECORDS_PER_AREA; $index++) {
+            $records[] = $this->ensureRecord('customer_groups', [
+                'business_id' => $businessId,
+                'name' => sprintf('Demo Customer Group %02d', $index),
+            ], [
+                'amount' => ($index % 4) * 2.5,
+                'created_by' => $creatorId,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        return $records;
+    }
+
+    private function seedExpenseCategories($businessId, $now)
+    {
+        $names = [
+            'Demo Rent',
+            'Demo Utilities',
+            'Demo Transport',
+            'Demo Supplies',
+            'Demo Internet',
+            'Demo Repairs',
+            'Demo Packaging',
+            'Demo Marketing',
+            'Demo Cleaning',
+            'Demo Other',
+        ];
+        $records = [];
+
+        foreach ($names as $name) {
+            $records[] = $this->ensureRecord('expense_categories', [
+                'business_id' => $businessId,
+                'name' => $name,
+            ], [
+                'code' => strtoupper(substr(str_replace(' ', '', $name), 0, 8)),
+                'parent_id' => null,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        return $records;
+    }
+
+    private function seedContacts($businessId, $creatorId, array $customerGroups, $now)
+    {
+        $suppliers = [];
+        $customers = [];
+
+        for ($index = 1; $index <= self::RECORDS_PER_AREA; $index++) {
+            $supplierName = sprintf('Demo Supplier %02d', $index);
+            $suppliers[] = $this->ensureRecord('contacts', [
+                'business_id' => $businessId,
+                'type' => 'supplier',
+                'name' => $supplierName,
+            ], [
+                'supplier_business_name' => sprintf('Demo Supply Co. %02d', $index),
+                'contact_id' => sprintf('DMSUP%03d', $index),
+                'mobile' => sprintf('555010%04d', $index),
+                'email' => sprintf('supplier%02d@example.test', $index),
+                'contact_status' => 'active',
+                'created_by' => $creatorId,
+                'is_default' => 0,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            $customerName = sprintf('Demo Customer %02d', $index);
+            $customers[] = $this->ensureRecord('contacts', [
+                'business_id' => $businessId,
+                'type' => 'customer',
+                'name' => $customerName,
+            ], [
+                'contact_id' => sprintf('DMCUS%03d', $index),
+                'mobile' => sprintf('555011%04d', $index),
+                'email' => sprintf('customer%02d@example.test', $index),
+                'contact_status' => 'active',
+                'customer_group_id' => $customerGroups[$index - 1]->id,
+                'created_by' => $creatorId,
+                'is_default' => 0,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        return ['suppliers' => $suppliers, 'customers' => $customers];
+    }
+
+    private function seedAccounts($businessId, $creatorId, $now)
+    {
+        $records = [];
+        for ($index = 1; $index <= self::RECORDS_PER_AREA; $index++) {
+            $account = $this->ensureRecord('accounts', [
+                'business_id' => $businessId,
+                'name' => sprintf('Demo Account %02d', $index),
+            ], [
+                'account_number' => sprintf('DEMO-%04d', $index),
+                'account_type' => 'saving_current',
+                'note' => 'Sample account created by the core demo seeder.',
+                'created_by' => $creatorId,
+                'is_closed' => 0,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            $records[] = $account;
+
+            $openingBalanceExists = DB::table('account_transactions')
+                ->where('account_id', $account->id)
+                ->where('sub_type', 'opening_balance')
+                ->where('note', 'CORE_DEMO_SEED_OPENING')
+                ->exists();
+
+            if (! $openingBalanceExists) {
+                $this->insertRecord('account_transactions', [
+                    'account_id' => $account->id,
+                    'type' => 'credit',
+                    'sub_type' => 'opening_balance',
+                    'amount' => 1000,
+                    'reff_no' => sprintf('DEMO-OPEN-%02d', $index),
+                    'operation_date' => $now,
+                    'created_by' => $creatorId,
+                    'note' => 'CORE_DEMO_SEED_OPENING',
+                    'created_at' => $now,
+                    'updated_at' => $now,
+                ]);
+            }
+        }
+
+        return $records;
+    }
+
+    private function seedProducts($businessId, $creatorId, $locationId, array $units, array $brands, array $categories, array $taxRates, $now)
+    {
+        $names = [
+            'Demo Notebook',
+            'Demo Ballpoint Pen',
+            'Demo Desk Lamp',
+            'Demo Coffee Mug',
+            'Demo USB Cable',
+            'Demo Water Bottle',
+            'Demo Storage Box',
+            'Demo Hand Soap',
+            'Demo Phone Stand',
+            'Demo Tote Bag',
+        ];
+        $records = [];
+
+        foreach ($names as $offset => $name) {
+            $index = $offset + 1;
+            $sku = sprintf('CKDEMO-SKU-%03d', $index);
+            $taxRate = $taxRates[$offset];
+            $purchasePrice = 10 + ($index * 2);
+            $sellPrice = $purchasePrice * 1.5;
+
+            $product = $this->ensureRecord('products', [
+                'business_id' => $businessId,
+                'sku' => $sku,
+            ], [
+                'name' => $name,
+                'type' => 'single',
+                'unit_id' => $units[$offset]->id,
+                'brand_id' => $brands[$offset]->id,
+                'category_id' => $categories[$offset]->id,
+                'sub_category_id' => null,
+                'tax' => $taxRate->id,
+                'tax_type' => 'exclusive',
+                'enable_stock' => 1,
+                'alert_quantity' => 5,
+                'barcode_type' => 'C128',
+                'created_by' => $creatorId,
+                'is_inactive' => 0,
+                'not_for_selling' => 0,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            $productVariation = $this->ensureRecord('product_variations', [
+                'product_id' => $product->id,
+                'name' => 'DUMMY',
+            ], [
+                'is_dummy' => 1,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            $variation = $this->ensureRecord('variations', [
+                'product_id' => $product->id,
+                'sub_sku' => $sku,
+            ], [
+                'name' => 'DUMMY',
+                'product_variation_id' => $productVariation->id,
+                'default_purchase_price' => $purchasePrice,
+                'dpp_inc_tax' => $purchasePrice * (1 + ($taxRate->amount / 100)),
+                'profit_percent' => 50,
+                'default_sell_price' => $sellPrice,
+                'sell_price_inc_tax' => $sellPrice * (1 + ($taxRate->amount / 100)),
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            $this->ensurePivot('product_locations', [
+                'product_id' => $product->id,
+                'location_id' => $locationId,
+            ], $now);
+
+            $this->ensureRecord('variation_location_details', [
+                'variation_id' => $variation->id,
+                'location_id' => $locationId,
+            ], [
+                'product_id' => $product->id,
+                'product_variation_id' => $productVariation->id,
+                'qty_available' => 0,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            $records[] = (object) [
+                'product' => $product,
+                'variation' => $variation,
+                'tax_rate' => $taxRate,
+                'purchase_price' => $purchasePrice,
+                'sell_price' => $sellPrice,
+            ];
+        }
+
+        return $records;
+    }
+
+    private function seedPurchases($businessId, $creatorId, $locationId, array $suppliers, array $products, array $accounts, $now)
+    {
+        foreach ($products as $offset => $item) {
+            $index = $offset + 1;
+            $quantity = 30;
+            $unitTax = round($item->purchase_price * ((float) $item->tax_rate->amount / 100), 2);
+            $unitPriceWithTax = $item->purchase_price + $unitTax;
+            $subtotal = $item->purchase_price * $quantity;
+            $tax = $unitTax * $quantity;
+            $total = $subtotal + $tax;
+            $date = now()->subDays($index)->toDateTimeString();
+            $reference = sprintf('CKDEMO-PUR-%03d', $index);
+            $transaction = $this->ensureRecord('transactions', [
+                'business_id' => $businessId,
+                'type' => 'purchase',
+                'ref_no' => $reference,
+            ], [
+                'status' => 'received',
+                'payment_status' => 'paid',
+                'contact_id' => $suppliers[$offset]->id,
+                'location_id' => $locationId,
+                'invoice_no' => $reference,
+                'transaction_date' => $date,
+                'total_before_tax' => $subtotal,
+                'tax_amount' => $tax,
+                'discount_amount' => 0,
+                'shipping_charges' => 0,
+                'final_total' => $total,
+                'created_by' => $creatorId,
+                'additional_notes' => 'CORE_DEMO_SEED',
+                'created_at' => $date,
+                'updated_at' => $date,
+            ]);
+
+            $purchaseLine = DB::table('purchase_lines')
+                ->where('transaction_id', $transaction->id)
+                ->where('variation_id', $item->variation->id)
+                ->first();
+            if (empty($purchaseLine)) {
+                $this->insertRecord('purchase_lines', [
+                    'transaction_id' => $transaction->id,
+                    'product_id' => $item->product->id,
+                    'variation_id' => $item->variation->id,
+                    'quantity' => $quantity,
+                    'pp_without_discount' => $item->purchase_price,
+                    'discount_percent' => 0,
+                    'purchase_price' => $item->purchase_price,
+                    'purchase_price_inc_tax' => $unitPriceWithTax,
+                    'item_tax' => $unitTax,
+                    'tax_id' => $item->tax_rate->id,
+                    'quantity_sold' => 0,
+                    'quantity_adjusted' => 0,
+                    'quantity_returned' => 0,
+                    'mfg_quantity_used' => 0,
+                    'created_at' => $date,
+                    'updated_at' => $date,
+                ]);
+                DB::table('variation_location_details')
+                    ->where('variation_id', $item->variation->id)
+                    ->where('location_id', $locationId)
+                    ->increment('qty_available', $quantity, ['updated_at' => $date]);
+            }
+
+            $payment = $this->seedPayment($transaction, $businessId, $creatorId, $accounts[$offset], $total, $date, 'purchase');
+            $this->seedAccountTransaction($payment, $accounts[$offset], $creatorId, 'debit', $transaction->id, $date);
+        }
+
+        return count($products);
+    }
+
+    private function seedSales($businessId, $creatorId, $locationId, array $customers, array $products, array $accounts, $now)
+    {
+        foreach ($products as $offset => $item) {
+            $index = $offset + 1;
+            $quantity = 1 + ($index % 3);
+            $unitTax = round($item->sell_price * ((float) $item->tax_rate->amount / 100), 2);
+            $unitPriceWithTax = $item->sell_price + $unitTax;
+            $subtotal = $item->sell_price * $quantity;
+            $tax = $unitTax * $quantity;
+            $total = $subtotal + $tax;
+            $date = now()->subDays($index)->toDateTimeString();
+            $reference = sprintf('CKDEMO-SAL-%03d', $index);
+            $transaction = $this->ensureRecord('transactions', [
+                'business_id' => $businessId,
+                'type' => 'sell',
+                'ref_no' => $reference,
+            ], [
+                'status' => 'final',
+                'payment_status' => 'paid',
+                'contact_id' => $customers[$offset]->id,
+                'location_id' => $locationId,
+                'invoice_no' => $reference,
+                'transaction_date' => $date,
+                'total_before_tax' => $subtotal,
+                'tax_amount' => $tax,
+                'discount_amount' => 0,
+                'shipping_charges' => 0,
+                'final_total' => $total,
+                'created_by' => $creatorId,
+                'additional_notes' => 'CORE_DEMO_SEED',
+                'created_at' => $date,
+                'updated_at' => $date,
+            ]);
+
+            $sellLine = DB::table('transaction_sell_lines')
+                ->where('transaction_id', $transaction->id)
+                ->where('variation_id', $item->variation->id)
+                ->first();
+            if (empty($sellLine)) {
+                $sellLineId = $this->insertRecord('transaction_sell_lines', [
+                    'transaction_id' => $transaction->id,
+                    'product_id' => $item->product->id,
+                    'variation_id' => $item->variation->id,
+                    'quantity' => $quantity,
+                    'unit_price_before_discount' => $item->sell_price,
+                    'unit_price' => $item->sell_price,
+                    'line_discount_amount' => 0,
+                    'unit_price_inc_tax' => $unitPriceWithTax,
+                    'item_tax' => $unitTax,
+                    'tax_id' => $item->tax_rate->id,
+                    'sell_line_note' => 'CORE_DEMO_SEED',
+                    'created_at' => $date,
+                    'updated_at' => $date,
+                ]);
+
+                DB::table('variation_location_details')
+                    ->where('variation_id', $item->variation->id)
+                    ->where('location_id', $locationId)
+                    ->decrement('qty_available', $quantity, ['updated_at' => $date]);
+
+                $purchaseLine = DB::table('purchase_lines')
+                    ->where('variation_id', $item->variation->id)
+                    ->where('transaction_id', '!=', $transaction->id)
+                    ->orderBy('id')
+                    ->first();
+
+                if (! empty($purchaseLine)) {
+                    DB::table('purchase_lines')
+                        ->where('id', $purchaseLine->id)
+                        ->increment('quantity_sold', $quantity, ['updated_at' => $date]);
+                    $this->ensureRecord('transaction_sell_lines_purchase_lines', [
+                        'sell_line_id' => $sellLineId,
+                        'purchase_line_id' => $purchaseLine->id,
+                    ], [
+                        'quantity' => $quantity,
+                        'created_at' => $date,
+                        'updated_at' => $date,
+                    ]);
+                }
+            }
+
+            $payment = $this->seedPayment($transaction, $businessId, $creatorId, $accounts[$offset], $total, $date, 'sell');
+            $this->seedAccountTransaction($payment, $accounts[$offset], $creatorId, 'credit', $transaction->id, $date);
+        }
+
+        return count($products);
+    }
+
+    private function seedStockAdjustments($businessId, $creatorId, $locationId, array $products, $now)
+    {
+        foreach ($products as $offset => $item) {
+            $index = $offset + 1;
+            $quantity = 1;
+            $date = now()->subDays($index)->toDateTimeString();
+            $reference = sprintf('CKDEMO-ADJ-%03d', $index);
+            $total = $item->purchase_price * $quantity;
+            $transaction = $this->ensureRecord('transactions', [
+                'business_id' => $businessId,
+                'type' => 'stock_adjustment',
+                'ref_no' => $reference,
+            ], [
+                'status' => 'final',
+                'payment_status' => 'paid',
+                'contact_id' => null,
+                'location_id' => $locationId,
+                'invoice_no' => $reference,
+                'transaction_date' => $date,
+                'total_before_tax' => $total,
+                'tax_amount' => 0,
+                'discount_amount' => 0,
+                'shipping_charges' => 0,
+                'final_total' => $total,
+                'total_amount_recovered' => 0,
+                'adjustment_type' => 'abnormal',
+                'created_by' => $creatorId,
+                'additional_notes' => 'CORE_DEMO_SEED',
+                'created_at' => $date,
+                'updated_at' => $date,
+            ]);
+
+            $adjustmentLine = DB::table('stock_adjustment_lines')
+                ->where('transaction_id', $transaction->id)
+                ->where('variation_id', $item->variation->id)
+                ->first();
+            if (empty($adjustmentLine)) {
+                $adjustmentLineId = $this->insertRecord('stock_adjustment_lines', [
+                    'transaction_id' => $transaction->id,
+                    'product_id' => $item->product->id,
+                    'variation_id' => $item->variation->id,
+                    'quantity' => $quantity,
+                    'unit_price' => $item->purchase_price,
+                    'created_at' => $date,
+                    'updated_at' => $date,
+                ]);
+                DB::table('variation_location_details')
+                    ->where('variation_id', $item->variation->id)
+                    ->where('location_id', $locationId)
+                    ->decrement('qty_available', $quantity, ['updated_at' => $date]);
+
+                $purchaseLine = DB::table('purchase_lines')
+                    ->where('variation_id', $item->variation->id)
+                    ->orderBy('id')
+                    ->first();
+                if (! empty($purchaseLine)) {
+                    DB::table('purchase_lines')
+                        ->where('id', $purchaseLine->id)
+                        ->increment('quantity_adjusted', $quantity, ['updated_at' => $date]);
+                    $this->ensureRecord('transaction_sell_lines_purchase_lines', [
+                        'sell_line_id' => null,
+                        'stock_adjustment_line_id' => $adjustmentLineId,
+                        'purchase_line_id' => $purchaseLine->id,
+                    ], [
+                        'quantity' => $quantity,
+                        'created_at' => $date,
+                        'updated_at' => $date,
+                    ]);
+                }
+            }
+        }
+
+        return count($products);
+    }
+
+    private function seedStockTransfers($businessId, $creatorId, $sourceLocationId, $destinationLocationId, array $products, $now)
+    {
+        foreach ($products as $offset => $item) {
+            $index = $offset + 1;
+            $quantity = 1;
+            $date = now()->subDays($index)->toDateTimeString();
+            $reference = sprintf('CKDEMO-TRF-%03d', $index);
+            $total = $item->purchase_price * $quantity;
+            $source = $this->ensureRecord('transactions', [
+                'business_id' => $businessId,
+                'type' => 'sell_transfer',
+                'ref_no' => $reference,
+            ], [
+                'status' => 'final',
+                'payment_status' => 'paid',
+                'contact_id' => null,
+                'location_id' => $sourceLocationId,
+                'invoice_no' => $reference,
+                'transaction_date' => $date,
+                'total_before_tax' => $total,
+                'tax_amount' => 0,
+                'discount_amount' => 0,
+                'shipping_charges' => 0,
+                'final_total' => $total,
+                'created_by' => $creatorId,
+                'additional_notes' => 'CORE_DEMO_SEED',
+                'created_at' => $date,
+                'updated_at' => $date,
+            ]);
+
+            $destination = $this->ensureRecord('transactions', [
+                'business_id' => $businessId,
+                'type' => 'purchase_transfer',
+                'ref_no' => $reference,
+            ], [
+                'status' => 'received',
+                'payment_status' => 'paid',
+                'contact_id' => null,
+                'location_id' => $destinationLocationId,
+                'invoice_no' => $reference,
+                'transfer_parent_id' => $source->id,
+                'transaction_date' => $date,
+                'total_before_tax' => $total,
+                'tax_amount' => 0,
+                'discount_amount' => 0,
+                'shipping_charges' => 0,
+                'final_total' => $total,
+                'created_by' => $creatorId,
+                'additional_notes' => 'CORE_DEMO_SEED',
+                'created_at' => $date,
+                'updated_at' => $date,
+            ]);
+
+            $sellLine = DB::table('transaction_sell_lines')
+                ->where('transaction_id', $source->id)
+                ->where('variation_id', $item->variation->id)
+                ->first();
+            if (empty($sellLine)) {
+                $sellLineId = $this->insertRecord('transaction_sell_lines', [
+                    'transaction_id' => $source->id,
+                    'product_id' => $item->product->id,
+                    'variation_id' => $item->variation->id,
+                    'quantity' => $quantity,
+                    'unit_price_before_discount' => $item->purchase_price,
+                    'unit_price' => $item->purchase_price,
+                    'line_discount_amount' => 0,
+                    'unit_price_inc_tax' => $item->purchase_price,
+                    'item_tax' => 0,
+                    'tax_id' => null,
+                    'sell_line_note' => 'CORE_DEMO_SEED',
+                    'created_at' => $date,
+                    'updated_at' => $date,
+                ]);
+
+                $purchaseLine = DB::table('purchase_lines')
+                    ->where('variation_id', $item->variation->id)
+                    ->orderBy('id')
+                    ->first();
+                if (! empty($purchaseLine)) {
+                    DB::table('purchase_lines')
+                        ->where('id', $purchaseLine->id)
+                        ->increment('quantity_sold', $quantity, ['updated_at' => $date]);
+                    $this->ensureRecord('transaction_sell_lines_purchase_lines', [
+                        'sell_line_id' => $sellLineId,
+                        'purchase_line_id' => $purchaseLine->id,
+                    ], [
+                        'quantity' => $quantity,
+                        'created_at' => $date,
+                        'updated_at' => $date,
+                    ]);
+                }
+
+                DB::table('variation_location_details')
+                    ->where('variation_id', $item->variation->id)
+                    ->where('location_id', $sourceLocationId)
+                    ->decrement('qty_available', $quantity, ['updated_at' => $date]);
+            }
+
+            $purchaseLine = DB::table('purchase_lines')
+                ->where('transaction_id', $destination->id)
+                ->where('variation_id', $item->variation->id)
+                ->first();
+            if (empty($purchaseLine)) {
+                $this->insertRecord('purchase_lines', [
+                    'transaction_id' => $destination->id,
+                    'product_id' => $item->product->id,
+                    'variation_id' => $item->variation->id,
+                    'quantity' => $quantity,
+                    'pp_without_discount' => $item->purchase_price,
+                    'discount_percent' => 0,
+                    'purchase_price' => $item->purchase_price,
+                    'purchase_price_inc_tax' => $item->purchase_price,
+                    'item_tax' => 0,
+                    'tax_id' => null,
+                    'quantity_sold' => 0,
+                    'quantity_adjusted' => 0,
+                    'quantity_returned' => 0,
+                    'mfg_quantity_used' => 0,
+                    'created_at' => $date,
+                    'updated_at' => $date,
+                ]);
+                $this->ensurePivot('product_locations', [
+                    'product_id' => $item->product->id,
+                    'location_id' => $destinationLocationId,
+                ], $date);
+                $destinationStock = $this->ensureRecord('variation_location_details', [
+                    'variation_id' => $item->variation->id,
+                    'location_id' => $destinationLocationId,
+                ], [
+                    'product_id' => $item->product->id,
+                    'product_variation_id' => $item->variation->product_variation_id,
+                    'qty_available' => 0,
+                    'created_at' => $date,
+                    'updated_at' => $date,
+                ]);
+                DB::table('variation_location_details')
+                    ->where('id', $destinationStock->id)
+                    ->increment('qty_available', $quantity, ['updated_at' => $date]);
+            }
+        }
+
+        return count($products);
+    }
+
+    private function seedExpenses($businessId, $creatorId, $locationId, array $categories, array $accounts, $now)
+    {
+        foreach ($categories as $offset => $category) {
+            $index = $offset + 1;
+            $amount = 75 + ($index * 11);
+            $date = now()->subDays($index)->toDateTimeString();
+            $reference = sprintf('CKDEMO-EXP-%03d', $index);
+            $transaction = $this->ensureRecord('transactions', [
+                'business_id' => $businessId,
+                'type' => 'expense',
+                'ref_no' => $reference,
+            ], [
+                'status' => 'final',
+                'payment_status' => 'paid',
+                'contact_id' => null,
+                'location_id' => $locationId,
+                'invoice_no' => $reference,
+                'transaction_date' => $date,
+                'total_before_tax' => $amount,
+                'tax_amount' => 0,
+                'discount_amount' => 0,
+                'shipping_charges' => 0,
+                'final_total' => $amount,
+                'expense_category_id' => $category->id,
+                'expense_for' => $creatorId,
+                'created_by' => $creatorId,
+                'additional_notes' => 'CORE_DEMO_SEED',
+                'created_at' => $date,
+                'updated_at' => $date,
+            ]);
+
+            $payment = $this->seedPayment($transaction, $businessId, $creatorId, $accounts[$offset], $amount, $date, 'expense');
+            $this->seedAccountTransaction($payment, $accounts[$offset], $creatorId, 'debit', $transaction->id, $date);
+        }
+
+        return count($categories);
+    }
+
+    private function seedPayment($transaction, $businessId, $creatorId, $account, $amount, $date, $type)
+    {
+        $payment = $this->ensureRecord('transaction_payments', [
+            'transaction_id' => $transaction->id,
+            'method' => 'cash',
+        ], [
+            'business_id' => $businessId,
+            'amount' => $amount,
+            'account_id' => $account->id,
+            'paid_on' => $date,
+            'created_by' => $creatorId,
+            'note' => 'CORE_DEMO_SEED_'.$type,
+            'payment_ref_no' => 'DEMO-PAY-'.$transaction->id,
+            'created_at' => $date,
+            'updated_at' => $date,
+        ]);
+
+        return $payment;
+    }
+
+    private function seedAccountTransaction($payment, $account, $creatorId, $type, $transactionId, $date)
+    {
+        $exists = DB::table('account_transactions')
+            ->where('transaction_payment_id', $payment->id)
+            ->exists();
+
+        if (! $exists) {
+            $this->insertRecord('account_transactions', [
+                'account_id' => $account->id,
+                'type' => $type,
+                'amount' => $payment->amount,
+                'operation_date' => $date,
+                'created_by' => $creatorId,
+                'transaction_id' => $transactionId,
+                'transaction_payment_id' => $payment->id,
+                'note' => 'CORE_DEMO_SEED',
+                'created_at' => $date,
+                'updated_at' => $date,
+            ]);
+        }
+    }
+
+    private function ensureRecord($table, array $identity, array $values)
+    {
+        $query = DB::table($table);
+        foreach ($identity as $column => $value) {
+            $value === null ? $query->whereNull($column) : $query->where($column, $value);
+        }
+
+        $record = $query->first();
+        if (! empty($record)) {
+            return $record;
+        }
+
+        $attributes = array_merge($identity, $values);
+        $id = $this->insertRecord($table, $attributes);
+
+        return DB::table($table)->where('id', $id)->first();
+    }
+
+    private function ensurePivot($table, array $identity, $now)
+    {
+        $query = DB::table($table);
+        foreach ($identity as $column => $value) {
+            $query->where($column, $value);
+        }
+
+        if (! $query->exists()) {
+            $this->insertRecord($table, array_merge($identity, [
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]));
+        }
+    }
+
+    private function insertRecord($table, array $attributes)
+    {
+        $attributes = $this->existingColumns($table, $attributes);
+
+        return DB::table($table)->insertGetId($attributes);
+    }
+
+    private function existingColumns($table, array $attributes)
+    {
+        if (! array_key_exists($table, $this->columns)) {
+            $this->columns[$table] = Schema::getColumnListing($table);
+        }
+
+        return array_intersect_key($attributes, array_flip($this->columns[$table]));
+    }
+}
