@@ -126,6 +126,15 @@ class CoreBusinessDemoDataSeeder extends Seeder
                 $accounts,
                 $now
             );
+            $dashboardCounts = $this->seedDashboardSummaryTransactions(
+                $businessId,
+                $creatorId,
+                $location->id,
+                $contacts['customers'],
+                $contacts['suppliers'],
+                $products,
+                $now
+            );
 
             return array_merge([
                 'units' => count($units),
@@ -138,12 +147,12 @@ class CoreBusinessDemoDataSeeder extends Seeder
                 'expense_categories' => count($expenseCategories),
                 'accounts' => count($accounts),
                 'products' => count($products),
-                'purchases' => $purchaseCount,
-                'sales' => $saleCount,
+                'purchases' => $purchaseCount + $dashboardCounts['purchases_due'],
+                'sales' => $saleCount + $dashboardCounts['sales_due'],
                 'stock_adjustments' => $stockAdjustmentCount,
                 'stock_transfers' => $stockTransferCount,
                 'expenses' => $expenseCount,
-            ], $supportingData, $workflowData);
+            ], $supportingData, $workflowData, $dashboardCounts);
         });
     }
 
@@ -949,10 +958,15 @@ class CoreBusinessDemoDataSeeder extends Seeder
                     ->where('location_id', $locationId)
                     ->decrement('qty_available', $quantity, ['updated_at' => $date]);
 
-                $purchaseLine = DB::table('purchase_lines')
+                $sourcePurchase = DB::table('transactions')
+                    ->where('business_id', $businessId)
+                    ->where('type', 'purchase')
+                    ->where('ref_no', sprintf('CKDEMO-PUR-%03d', $index))
+                    ->where('additional_notes', 'CORE_DEMO_SEED')
+                    ->first();
+                $purchaseLine = empty($sourcePurchase) ? null : DB::table('purchase_lines')
+                    ->where('transaction_id', $sourcePurchase->id)
                     ->where('variation_id', $item->variation->id)
-                    ->where('transaction_id', '!=', $transaction->id)
-                    ->orderBy('id')
                     ->first();
 
                 if (! empty($purchaseLine)) {
@@ -1232,6 +1246,390 @@ class CoreBusinessDemoDataSeeder extends Seeder
         }
 
         return count($categories);
+    }
+
+    private function seedDashboardSummaryTransactions($businessId, $creatorId, $locationId, array $customers, array $suppliers, array $products, $now)
+    {
+        $this->moveDemoTransactionToToday($businessId, 'purchase', 'CKDEMO-PUR-001', $now);
+        $this->moveDemoTransactionToToday($businessId, 'sell', 'CKDEMO-SAL-001', $now);
+        $this->moveDemoTransactionToToday($businessId, 'expense', 'CKDEMO-EXP-001', $now);
+
+        $product = $products[0];
+        $dashboardPurchaseDue = $this->seedDashboardPurchaseDue(
+            $businessId,
+            $creatorId,
+            $locationId,
+            $suppliers[0],
+            $product,
+            $now
+        );
+        $dashboardSaleDue = $this->seedDashboardSaleDue(
+            $businessId,
+            $creatorId,
+            $locationId,
+            $customers[0],
+            $product,
+            $now
+        );
+
+        return [
+            'sales_due' => $dashboardSaleDue,
+            'purchases_due' => $dashboardPurchaseDue,
+            'sell_returns' => $this->seedDashboardSellReturn($businessId, $creatorId, $locationId, $now),
+            'purchase_returns' => $this->seedDashboardPurchaseReturn($businessId, $creatorId, $locationId, $now),
+        ];
+    }
+
+    private function moveDemoTransactionToToday($businessId, $type, $reference, $date)
+    {
+        $transaction = DB::table('transactions')
+            ->where('business_id', $businessId)
+            ->where('type', $type)
+            ->where('ref_no', $reference)
+            ->where('additional_notes', 'CORE_DEMO_SEED')
+            ->first();
+
+        if (empty($transaction)) {
+            return;
+        }
+
+        DB::table('transactions')
+            ->where('id', $transaction->id)
+            ->update(['transaction_date' => $date, 'updated_at' => $date]);
+
+        DB::table('transaction_payments')
+            ->where('transaction_id', $transaction->id)
+            ->where('note', 'CORE_DEMO_SEED_'.$type)
+            ->update(['paid_on' => $date, 'updated_at' => $date]);
+
+        DB::table('account_transactions')
+            ->where('transaction_id', $transaction->id)
+            ->where('note', 'CORE_DEMO_SEED')
+            ->update(['operation_date' => $date, 'updated_at' => $date]);
+    }
+
+    private function seedDashboardPurchaseDue($businessId, $creatorId, $locationId, $supplier, $item, $now)
+    {
+        $quantity = 1;
+        $unitTax = round($item->purchase_price * ((float) $item->tax_rate->amount / 100), 2);
+        $unitPriceWithTax = $item->purchase_price + $unitTax;
+        $reference = 'CKDEMO-DASH-PUR-DUE';
+        $transaction = $this->ensureRecord('transactions', [
+            'business_id' => $businessId,
+            'type' => 'purchase',
+            'ref_no' => $reference,
+        ], [
+            'status' => 'received',
+            'payment_status' => 'due',
+            'contact_id' => $supplier->id,
+            'location_id' => $locationId,
+            'invoice_no' => $reference,
+            'transaction_date' => $now,
+            'total_before_tax' => $item->purchase_price,
+            'tax_amount' => $unitTax,
+            'discount_amount' => 0,
+            'shipping_charges' => 0,
+            'final_total' => $unitPriceWithTax,
+            'created_by' => $creatorId,
+            'additional_notes' => 'CORE_DEMO_SEED',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        $this->moveDemoTransactionToToday($businessId, 'purchase', $reference, $now);
+
+        $purchaseLine = DB::table('purchase_lines')
+            ->where('transaction_id', $transaction->id)
+            ->where('variation_id', $item->variation->id)
+            ->first();
+        if (empty($purchaseLine)) {
+            $this->insertRecord('purchase_lines', [
+                'transaction_id' => $transaction->id,
+                'product_id' => $item->product->id,
+                'variation_id' => $item->variation->id,
+                'quantity' => $quantity,
+                'pp_without_discount' => $item->purchase_price,
+                'discount_percent' => 0,
+                'purchase_price' => $item->purchase_price,
+                'purchase_price_inc_tax' => $unitPriceWithTax,
+                'item_tax' => $unitTax,
+                'tax_id' => $item->tax_rate->id,
+                'quantity_sold' => 0,
+                'quantity_adjusted' => 0,
+                'quantity_returned' => 0,
+                'mfg_quantity_used' => 0,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            $this->adjustDemoStock($item->variation->id, $locationId, $quantity, true, $now);
+        }
+
+        return 1;
+    }
+
+    private function seedDashboardSaleDue($businessId, $creatorId, $locationId, $customer, $item, $now)
+    {
+        $quantity = 1;
+        $unitTax = round($item->sell_price * ((float) $item->tax_rate->amount / 100), 2);
+        $unitPriceWithTax = $item->sell_price + $unitTax;
+        $reference = 'CKDEMO-DASH-SAL-DUE';
+        $transaction = $this->ensureRecord('transactions', [
+            'business_id' => $businessId,
+            'type' => 'sell',
+            'ref_no' => $reference,
+        ], [
+            'status' => 'final',
+            'payment_status' => 'due',
+            'contact_id' => $customer->id,
+            'location_id' => $locationId,
+            'invoice_no' => $reference,
+            'transaction_date' => $now,
+            'total_before_tax' => $item->sell_price,
+            'tax_amount' => $unitTax,
+            'discount_amount' => 0,
+            'shipping_charges' => 0,
+            'final_total' => $unitPriceWithTax,
+            'created_by' => $creatorId,
+            'additional_notes' => 'CORE_DEMO_SEED',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+        $this->moveDemoTransactionToToday($businessId, 'sell', $reference, $now);
+
+        $sellLine = DB::table('transaction_sell_lines')
+            ->where('transaction_id', $transaction->id)
+            ->where('variation_id', $item->variation->id)
+            ->first();
+        if (empty($sellLine)) {
+            $sourcePurchase = DB::table('transactions')
+                ->where('business_id', $businessId)
+                ->where('type', 'purchase')
+                ->where('ref_no', 'CKDEMO-PUR-001')
+                ->where('additional_notes', 'CORE_DEMO_SEED')
+                ->first();
+            $purchaseLine = empty($sourcePurchase) ? null : DB::table('purchase_lines')
+                ->where('transaction_id', $sourcePurchase->id)
+                ->where('variation_id', $item->variation->id)
+                ->first();
+            if (empty($purchaseLine) || $purchaseLine->quantity - $purchaseLine->quantity_sold - $purchaseLine->quantity_adjusted - $purchaseLine->quantity_returned < $quantity) {
+                throw new RuntimeException('A dashboard demo sale needs available stock from its demo purchase.');
+            }
+
+            $sellLineId = $this->insertRecord('transaction_sell_lines', [
+                'transaction_id' => $transaction->id,
+                'product_id' => $item->product->id,
+                'variation_id' => $item->variation->id,
+                'quantity' => $quantity,
+                'unit_price_before_discount' => $item->sell_price,
+                'unit_price' => $item->sell_price,
+                'line_discount_amount' => 0,
+                'unit_price_inc_tax' => $unitPriceWithTax,
+                'item_tax' => $unitTax,
+                'tax_id' => $item->tax_rate->id,
+                'quantity_returned' => 0,
+                'sell_line_note' => 'CORE_DEMO_SEED',
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            $this->adjustDemoStock($item->variation->id, $locationId, $quantity, false, $now);
+            DB::table('purchase_lines')
+                ->where('id', $purchaseLine->id)
+                ->increment('quantity_sold', $quantity, ['updated_at' => $now]);
+            $this->ensureRecord('transaction_sell_lines_purchase_lines', [
+                'sell_line_id' => $sellLineId,
+                'purchase_line_id' => $purchaseLine->id,
+            ], [
+                'quantity' => $quantity,
+                'qty_returned' => 0,
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+        }
+
+        return 1;
+    }
+
+    private function seedDashboardSellReturn($businessId, $creatorId, $locationId, $now)
+    {
+        $sale = DB::table('transactions')
+            ->where('business_id', $businessId)
+            ->where('type', 'sell')
+            ->where('ref_no', 'CKDEMO-SAL-001')
+            ->where('additional_notes', 'CORE_DEMO_SEED')
+            ->first();
+        if (empty($sale)) {
+            return 0;
+        }
+
+        $existingReturn = DB::table('transactions')
+            ->where('business_id', $businessId)
+            ->where('type', 'sell_return')
+            ->where('return_parent_id', $sale->id)
+            ->first();
+        if (! empty($existingReturn)) {
+            if ($existingReturn->ref_no === 'CKDEMO-DASH-SELL-RETURN' && $existingReturn->additional_notes === 'CORE_DEMO_SEED') {
+                $this->moveDemoTransactionToToday($businessId, 'sell_return', 'CKDEMO-DASH-SELL-RETURN', $now);
+
+                return 1;
+            }
+
+            return 0;
+        }
+
+        $sellLine = DB::table('transaction_sell_lines')
+            ->where('transaction_id', $sale->id)
+            ->orderBy('id')
+            ->first();
+        if (empty($sellLine) || $sellLine->quantity - $sellLine->quantity_returned < 1) {
+            return 0;
+        }
+
+        $purchaseLineLink = DB::table('transaction_sell_lines_purchase_lines')
+            ->where('sell_line_id', $sellLine->id)
+            ->whereRaw('quantity - COALESCE(qty_returned, 0) >= 1')
+            ->first();
+        if (empty($purchaseLineLink)) {
+            return 0;
+        }
+
+        $purchaseLine = DB::table('purchase_lines')->where('id', $purchaseLineLink->purchase_line_id)->first();
+        if (empty($purchaseLine) || $purchaseLine->quantity_sold < 1) {
+            return 0;
+        }
+
+        $returnQuantity = 1;
+        $returnTransaction = $this->ensureRecord('transactions', [
+            'business_id' => $businessId,
+            'type' => 'sell_return',
+            'ref_no' => 'CKDEMO-DASH-SELL-RETURN',
+        ], [
+            'status' => 'final',
+            'payment_status' => 'due',
+            'contact_id' => $sale->contact_id,
+            'location_id' => $locationId,
+            'invoice_no' => 'CKDEMO-DASH-SELL-RETURN',
+            'transaction_date' => $now,
+            'total_before_tax' => $sellLine->unit_price_before_discount * $returnQuantity,
+            'tax_amount' => $sellLine->item_tax * $returnQuantity,
+            'discount_type' => 'fixed',
+            'discount_amount' => 0,
+            'tax_id' => $sellLine->tax_id,
+            'shipping_charges' => 0,
+            'final_total' => $sellLine->unit_price_inc_tax * $returnQuantity,
+            'created_by' => $creatorId,
+            'return_parent_id' => $sale->id,
+            'additional_notes' => 'CORE_DEMO_SEED',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        DB::table('transaction_sell_lines')
+            ->where('id', $sellLine->id)
+            ->update(['quantity_returned' => $returnQuantity, 'updated_at' => $now]);
+        DB::table('transaction_sell_lines_purchase_lines')
+            ->where('id', $purchaseLineLink->id)
+            ->increment('qty_returned', $returnQuantity, ['updated_at' => $now]);
+        DB::table('purchase_lines')
+            ->where('id', $purchaseLine->id)
+            ->decrement('quantity_sold', $returnQuantity, ['updated_at' => $now]);
+        $this->adjustDemoStock($sellLine->variation_id, $locationId, $returnQuantity, true, $now);
+        $this->moveDemoTransactionToToday($businessId, 'sell_return', $returnTransaction->ref_no, $now);
+
+        return 1;
+    }
+
+    private function seedDashboardPurchaseReturn($businessId, $creatorId, $locationId, $now)
+    {
+        $purchase = DB::table('transactions')
+            ->where('business_id', $businessId)
+            ->where('type', 'purchase')
+            ->where('ref_no', 'CKDEMO-PUR-001')
+            ->where('additional_notes', 'CORE_DEMO_SEED')
+            ->first();
+        if (empty($purchase)) {
+            return 0;
+        }
+
+        $existingReturn = DB::table('transactions')
+            ->where('business_id', $businessId)
+            ->where('type', 'purchase_return')
+            ->where('return_parent_id', $purchase->id)
+            ->first();
+        if (! empty($existingReturn)) {
+            if ($existingReturn->ref_no === 'CKDEMO-DASH-PUR-RETURN' && $existingReturn->additional_notes === 'CORE_DEMO_SEED') {
+                $this->moveDemoTransactionToToday($businessId, 'purchase_return', 'CKDEMO-DASH-PUR-RETURN', $now);
+
+                return 1;
+            }
+
+            return 0;
+        }
+
+        $purchaseLine = DB::table('purchase_lines')
+            ->where('transaction_id', $purchase->id)
+            ->orderBy('id')
+            ->first();
+        if (empty($purchaseLine) || $purchaseLine->quantity - $purchaseLine->quantity_sold - $purchaseLine->quantity_adjusted - $purchaseLine->quantity_returned < 1) {
+            return 0;
+        }
+
+        $returnQuantity = 1;
+        $returnTransaction = $this->ensureRecord('transactions', [
+            'business_id' => $businessId,
+            'type' => 'purchase_return',
+            'ref_no' => 'CKDEMO-DASH-PUR-RETURN',
+        ], [
+            'status' => 'final',
+            'payment_status' => 'due',
+            'contact_id' => $purchase->contact_id,
+            'location_id' => $locationId,
+            'invoice_no' => 'CKDEMO-DASH-PUR-RETURN',
+            'transaction_date' => $now,
+            'total_before_tax' => $purchaseLine->purchase_price * $returnQuantity,
+            'tax_amount' => $purchaseLine->item_tax * $returnQuantity,
+            'discount_type' => 'fixed',
+            'discount_amount' => 0,
+            'tax_id' => $purchaseLine->tax_id,
+            'shipping_charges' => 0,
+            'final_total' => $purchaseLine->purchase_price_inc_tax * $returnQuantity,
+            'created_by' => $creatorId,
+            'return_parent_id' => $purchase->id,
+            'additional_notes' => 'CORE_DEMO_SEED',
+            'created_at' => $now,
+            'updated_at' => $now,
+        ]);
+
+        DB::table('purchase_lines')
+            ->where('id', $purchaseLine->id)
+            ->update(['quantity_returned' => $returnQuantity, 'updated_at' => $now]);
+        $this->adjustDemoStock($purchaseLine->variation_id, $locationId, $returnQuantity, false, $now);
+        $this->moveDemoTransactionToToday($businessId, 'purchase_return', $returnTransaction->ref_no, $now);
+
+        return 1;
+    }
+
+    private function adjustDemoStock($variationId, $locationId, $quantity, $increase, $now)
+    {
+        $stock = DB::table('variation_location_details')
+            ->where('variation_id', $variationId)
+            ->where('location_id', $locationId)
+            ->first();
+
+        if (empty($stock) || (! $increase && $stock->qty_available < $quantity)) {
+            throw new RuntimeException('Insufficient demo stock to seed the dashboard transaction.');
+        }
+
+        $query = DB::table('variation_location_details')
+            ->where('variation_id', $variationId)
+            ->where('location_id', $locationId);
+        $updated = $increase
+            ? $query->increment('qty_available', $quantity, ['updated_at' => $now])
+            : $query->decrement('qty_available', $quantity, ['updated_at' => $now]);
+
+        if ($updated === 0) {
+            throw new RuntimeException('Unable to update stock for a dashboard demo transaction.');
+        }
     }
 
     private function seedPayment($transaction, $businessId, $creatorId, $account, $amount, $date, $type)

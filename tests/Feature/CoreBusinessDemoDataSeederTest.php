@@ -41,11 +41,71 @@ class CoreBusinessDemoDataSeederTest extends TestCase
         $this->assertSame(1, DB::table('business')->count());
         $this->assertSame(1, DB::table('users')->count());
         $this->assertSame(10, $summary['products']);
-        $this->assertSame(10, $summary['purchases']);
-        $this->assertSame(10, $summary['sales']);
+        $this->assertSame(11, $summary['purchases']);
+        $this->assertSame(11, $summary['sales']);
         $this->assertSame(10, $summary['stock_adjustments']);
         $this->assertSame(10, $summary['stock_transfers']);
         $this->assertSame(10, $summary['expenses']);
+        $this->assertSame(1, $summary['sales_due']);
+        $this->assertSame(1, $summary['purchases_due']);
+        $this->assertSame(1, $summary['sell_returns']);
+        $this->assertSame(1, $summary['purchase_returns']);
+
+        $today = now()->toDateString();
+        $this->assertSame(2, DB::table('transactions')->where('business_id', 1)->where('type', 'sell')->whereDate('transaction_date', $today)->count());
+        $this->assertSame(2, DB::table('transactions')->where('business_id', 1)->where('type', 'purchase')->whereDate('transaction_date', $today)->count());
+        $this->assertSame(1, DB::table('transactions')->where('business_id', 1)->where('type', 'expense')->whereDate('transaction_date', $today)->count());
+        $this->assertSame(1, DB::table('transactions')->where('business_id', 1)->where('type', 'sell_return')->whereDate('transaction_date', $today)->count());
+        $this->assertSame(1, DB::table('transactions')->where('business_id', 1)->where('type', 'purchase_return')->whereDate('transaction_date', $today)->count());
+        $paidSaleId = DB::table('transactions')->where('business_id', 1)->where('ref_no', 'CKDEMO-SAL-001')->value('id');
+        $sellReturnParentId = DB::table('transactions')->where('business_id', 1)->where('type', 'sell_return')->value('return_parent_id');
+        $this->assertSame($paidSaleId, $sellReturnParentId);
+        $dashboardSales = DB::table('transactions')
+            ->where('business_id', 1)
+            ->where('type', 'sell')
+            ->where('status', 'final')
+            ->whereDate('transaction_date', $today)
+            ->sum('final_total');
+        $dashboardSalesDue = DB::table('transactions as t')
+            ->where('t.business_id', 1)
+            ->where('t.type', 'sell')
+            ->where('t.status', 'final')
+            ->whereDate('t.transaction_date', $today)
+            ->sum(DB::raw('t.final_total - (SELECT COALESCE(SUM(tp.amount), 0) FROM transaction_payments tp WHERE tp.transaction_id = t.id)'));
+        $dashboardPurchases = DB::table('transactions')
+            ->where('business_id', 1)
+            ->where('type', 'purchase')
+            ->whereDate('transaction_date', $today)
+            ->sum('final_total');
+        $dashboardPurchasesDue = DB::table('transactions as t')
+            ->where('t.business_id', 1)
+            ->where('t.type', 'purchase')
+            ->whereDate('t.transaction_date', $today)
+            ->sum(DB::raw('t.final_total - (SELECT COALESCE(SUM(tp.amount), 0) FROM transaction_payments tp WHERE tp.transaction_id = t.id)'));
+        $dashboardSellReturns = DB::table('transactions')
+            ->where('business_id', 1)
+            ->where('type', 'sell_return')
+            ->whereDate('transaction_date', $today)
+            ->sum('final_total');
+        $dashboardPurchaseReturns = DB::table('transactions')
+            ->where('business_id', 1)
+            ->where('type', 'purchase_return')
+            ->whereDate('transaction_date', $today)
+            ->sum('final_total');
+        $dashboardExpenses = DB::table('transactions')
+            ->where('business_id', 1)
+            ->where('type', 'expense')
+            ->whereDate('transaction_date', $today)
+            ->sum('final_total');
+
+        $this->assertGreaterThan(0, $dashboardSales);
+        $this->assertGreaterThan(0, $dashboardSalesDue);
+        $this->assertGreaterThan(0, $dashboardPurchases);
+        $this->assertGreaterThan(0, $dashboardPurchasesDue);
+        $this->assertGreaterThan(0, $dashboardSellReturns);
+        $this->assertGreaterThan(0, $dashboardPurchaseReturns);
+        $this->assertGreaterThan(0, $dashboardExpenses);
+        $this->assertNotEquals(0, $dashboardSales - $dashboardSalesDue - $dashboardExpenses);
 
         DB::disconnect('sqlite');
     }
@@ -187,6 +247,7 @@ class CoreBusinessDemoDataSeederTest extends TestCase
             'transactions',
             'purchase_lines',
             'transaction_sell_lines',
+            'transaction_sell_lines_purchase_lines',
             'stock_adjustment_lines',
             'transaction_payments',
             'account_transactions',
@@ -481,6 +542,9 @@ class CoreBusinessDemoDataSeederTest extends TestCase
             $table->integer('expense_category_id')->nullable();
             $table->integer('expense_for')->nullable();
             $table->integer('transfer_parent_id')->nullable();
+            $table->integer('return_parent_id')->nullable();
+            $table->integer('tax_id')->nullable();
+            $table->string('discount_type')->nullable();
             $table->string('adjustment_type')->nullable();
             $table->decimal('total_amount_recovered')->nullable();
             $table->boolean('is_quotation')->default(false);
@@ -517,6 +581,7 @@ class CoreBusinessDemoDataSeederTest extends TestCase
             $table->decimal('unit_price_inc_tax');
             $table->decimal('item_tax');
             $table->integer('tax_id')->nullable();
+            $table->decimal('quantity_returned')->default(0);
             $table->string('sell_line_note')->nullable();
             $table->timestamps();
         });
@@ -526,6 +591,7 @@ class CoreBusinessDemoDataSeederTest extends TestCase
             $table->integer('stock_adjustment_line_id')->nullable();
             $table->integer('purchase_line_id');
             $table->decimal('quantity');
+            $table->decimal('qty_returned')->default(0);
             $table->timestamps();
         });
         Schema::create('stock_adjustment_lines', function (Blueprint $table): void {
