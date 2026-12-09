@@ -213,11 +213,11 @@ Visible to users with the `backup` permission. Use it to create or download back
 These only appear when their matching business features are enabled.
 
 - **Bookings**: create and manage customer reservations.
-- **Kitchen**: kitchen order queue and cooking status.
-- **Orders**: service-staff order list and serving status.
 - **Tables**: restaurant table setup, under Settings.
 - **Modifiers**: product add-ons/modifiers, under Settings.
 - **Types of Service**: delivery, dine-in, takeaway, etc., under Settings.
+
+Kitchen and Orders are not exposed in the business feature settings or sidebar.
 
 ### 15. Notification Templates
 

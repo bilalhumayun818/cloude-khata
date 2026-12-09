@@ -488,9 +488,6 @@ class ModuleUtil extends Util
                 'tooltip' => __('restaurant.tooltip_service_staff'),
             ],
             'booking' => ['name' => __('lang_v1.enable_booking')],
-            'kitchen' => [
-                'name' => __('restaurant.kitchen_for_restaurant'),
-            ],
             'subscription' => ['name' => __('lang_v1.enable_subscription')],
             'types_of_service' => ['name' => __('lang_v1.types_of_service'),
                 'tooltip' => __('lang_v1.types_of_service_help_long'),
